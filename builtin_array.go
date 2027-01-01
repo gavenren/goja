@@ -351,7 +351,7 @@ func (r *Runtime) arrayproto_slice(call FunctionCall) Value {
 
 	a := arraySpeciesCreate(o, count)
 	if src := r.checkStdArrayObjLen(o, length); src != nil {
-		if dst := r.checkStdArrayObjWithProto(a); dst != nil {
+		if dst := checkArrayObjReplaceable(a); dst != nil {
 			values := make([]Value, count)
 			copy(values, src.values[start:])
 			setArrayValues(dst, values)
@@ -462,8 +462,10 @@ func (r *Runtime) arrayproto_splice(call FunctionCall) Value {
 	a := arraySpeciesCreate(o, actualDeleteCount)
 	// Any other kind of object, such as a Proxy, can run code that changes o when a property is set.
 	if _, isArr := a.self.(*arrayObject); isArr && a != o {
-		if src := r.checkStdArrayObjLen(o, length); src != nil && src.lenWritable {
-			if dst := r.checkStdArrayObjWithProto(a); dst != nil {
+		if src := r.checkStdArrayObjLen(o, length); src != nil &&
+			src.lenWritable && (src.extensible || itemCount <= actualDeleteCount) {
+
+			if dst := checkArrayObjReplaceable(a); dst != nil {
 				values := make([]Value, actualDeleteCount)
 				copy(values, src.values[actualStart:])
 				setArrayValues(dst, values)
@@ -559,7 +561,7 @@ func (r *Runtime) arrayproto_unshift(call FunctionCall) Value {
 		if newSize >= maxInt {
 			panic(r.NewTypeError("Invalid array length"))
 		}
-		if arr := r.checkStdArrayObjWithProto(o); arr != nil && arr.lenWritable && newSize < math.MaxUint32 {
+		if arr := r.checkStdArrayObjWithProto(o); arr != nil && arr.extensible && arr.lenWritable && newSize < math.MaxUint32 {
 			if int64(cap(arr.values)) >= newSize {
 				arr.values = arr.values[:newSize]
 				copy(arr.values[argCount:], arr.values[:length])
@@ -1028,9 +1030,6 @@ func (r *Runtime) arrayproto_shift(call FunctionCall) Value {
 	o := call.This.ToObject(r)
 	if a := r.checkStdArrayObjWithProto(o); a != nil && a.lenWritable {
 		if len(a.values) == 0 {
-			if !a.lenWritable {
-				a.setLength(0, true) // will throw
-			}
 			return _undefined
 		}
 		first := a.values[0]
@@ -1470,21 +1469,16 @@ func (r *Runtime) checkStdArrayObjLen(obj *Object, length int64) *arrayObject {
 }
 
 func (r *Runtime) checkStdArrayObjWithProto(obj *Object) *arrayObject {
-	if arr := r.checkStdArrayObj(obj); arr != nil {
-		if arr.prototype == nil {
-			return arr
-		}
-		if p1, ok := arr.prototype.self.(*arrayObject); ok && p1.propValueCount == 0 {
-			if p1.prototype == nil {
-				return arr
-			}
-			if p2, ok := p1.prototype.self.(*baseObject); ok && p2.prototype == nil {
-				p2.ensurePropOrder()
-				if p2.idxPropCount == 0 {
-					return arr
-				}
-			}
-		}
+	if arr := r.checkStdArrayObj(obj); arr != nil && !protoChainHasIdxProps(arr.prototype) {
+		return arr
+	}
+	return nil
+}
+
+// checkArrayObjReplaceable returns obj as an array if all of its elements can be replaced using setArrayValues().
+func checkArrayObjReplaceable(obj *Object) *arrayObject {
+	if arr, ok := obj.self.(*arrayObject); ok && arr.propValueCount == 0 && arr.extensible && arr.lenWritable {
+		return arr
 	}
 	return nil
 }
@@ -1578,9 +1572,10 @@ func (r *Runtime) array_from(call FunctionCall) Value {
 		}
 		if mapFn == nil && ctor == nil {
 			if a := r.checkStdArrayObjWithProto(arr); a != nil {
-				values := make([]Value, l)
+				// The length can be anything, so don't allocate everything in advance.
+				var values []Value
 				for k := int64(0); k < l; k++ {
-					values[k] = nilSafe(arrayLike.self.getIdx(valueInt(k), nil))
+					values = append(values, nilSafe(arrayLike.self.getIdx(valueInt(k), nil)))
 				}
 				setArrayValues(a, values)
 				return arr

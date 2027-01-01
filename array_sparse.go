@@ -522,7 +522,17 @@ func protoChainHasIdxProps(proto *Object) bool {
 				return true
 			}
 		case *baseObject:
-			p.fixPropOrder()
+			p.ensurePropOrder()
+			if p.idxPropCount > 0 {
+				return true
+			}
+		case *templatedObject:
+			p.ensurePropOrder()
+			if p.idxPropCount > 0 {
+				return true
+			}
+		case *templatedArrayObject:
+			p.ensurePropOrder()
 			if p.idxPropCount > 0 {
 				return true
 			}

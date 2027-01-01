@@ -503,6 +503,27 @@ func TestArrayShiftUnshiftCounters(t *testing.T) {
 	testScriptWithTestLib(SCRIPT, _undefined, t)
 }
 
+func TestArrayMethodsNonExtensible(t *testing.T) {
+	const SCRIPT = `
+	var a = Object.preventExtensions([1, 2]);
+	assert.throws(TypeError, function() {
+		a.splice(1, 0, 5);
+	}, "splice");
+	assert.sameValue(a.length, 2, "splice length");
+
+	a = Object.preventExtensions([1, 2]);
+	assert.throws(TypeError, function() {
+		a.unshift(0);
+	}, "unshift");
+	assert.sameValue(a.length, 2, "unshift length");
+
+	a = Object.preventExtensions([1, 2]);
+	assert(compareArray(a.splice(0, 1), [1]), "removing is allowed");
+	assert(compareArray(a, [2]), "removed");
+	`
+	testScriptWithTestLib(SCRIPT, _undefined, t)
+}
+
 func TestArrayLengthChangingOptimizationsWithNonWritableLength(t *testing.T) {
 	const SCRIPT = `
 	var a = [1, 2, 3];
@@ -534,4 +555,65 @@ func TestArrayLengthChangingOptimizationsWithNonWritableLength(t *testing.T) {
 	assert.sameValue(Object.prototype.hasOwnProperty.call(a, 2), false, "shift a[2]");
 	`
 	testScriptWithTestLib(SCRIPT, _undefined, t)
+}
+
+func TestArrayMethodsPrototypeWithElements(t *testing.T) {
+	const SCRIPT = `
+	Object.defineProperty(Array.prototype, 2, {
+		set: function(v) {
+			throw new Test262Error();
+		},
+		configurable: true
+	});
+	var a = [1, 2];
+	assert.throws(Test262Error, function() {
+		a.unshift(0);
+	});
+	assert(compareArray(a.slice(), [1, 2]), "slice");
+	delete Array.prototype[2];
+	assert.sameValue(a.unshift(0), 3);
+	assert(compareArray(a, [0, 1, 2]), "unshift");
+	`
+	testScriptWithTestLib(SCRIPT, _undefined, t)
+}
+
+func BenchmarkArrayShift(b *testing.B) {
+	vm := New()
+	prg := MustCompile("test.js", `
+	var a = [];
+	for (var i = 0; i < 1000; i++) {
+		a.push(i);
+	}
+	while (a.length > 0) {
+		a.shift();
+	}
+	`, false)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_, err := vm.RunProgram(prg)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkArraySlice(b *testing.B) {
+	vm := New()
+	_, err := vm.RunString(`
+	var a = [];
+	for (var i = 0; i < 1000; i++) {
+		a.push(i);
+	}
+	`)
+	if err != nil {
+		b.Fatal(err)
+	}
+	prg := MustCompile("test.js", "a.slice()", false)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_, err := vm.RunProgram(prg)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
 }
